@@ -24,9 +24,10 @@ export function ChatWindow({ messages, isStreaming, error, onSend }: Props) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [isListening, setIsListening] = useState(false);
   const recognitionRef = useRef<any>(null);
+  const initialInputRef = useRef("");
 
   // Check if Speech Recognition is supported in the browser
-  const isSpeechSupported = typeof window !== "undefined" && 
+  const isSpeechSupported = typeof window !== "undefined" &&
     (!!(window as any).SpeechRecognition || !!(window as any).webkitSpeechRecognition);
 
   const toggleListening = () => {
@@ -38,17 +39,24 @@ export function ChatWindow({ messages, isStreaming, error, onSend }: Props) {
     } else {
       const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       const rec = new SpeechRecognition();
-      rec.continuous = false; // continuous=false is much more reliable across browsers for single-turn text input
-      rec.interimResults = false;
+      rec.continuous = false; // continuous=false is more reliable across browsers for single-turn text input
+      rec.interimResults = true;
       rec.lang = "en-US";
 
+      initialInputRef.current = input;
+
       rec.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        setInput((prev) => {
-          const cleanPrev = prev.trim();
-          const prefix = cleanPrev === "" ? "" : prev.endsWith(" ") ? "" : " ";
-          return prev + prefix + transcript;
-        });
+        let sessionTranscript = "";
+        for (let i = 0; i < event.results.length; i++) {
+          sessionTranscript += event.results[i][0].transcript;
+        }
+        
+        console.log("Speech results received:", event.results, "Transcript:", sessionTranscript);
+        
+        const prev = initialInputRef.current;
+        const cleanPrev = prev.trim();
+        const prefix = cleanPrev === "" ? "" : prev.endsWith(" ") ? "" : " ";
+        setInput(prev + prefix + sessionTranscript);
       };
 
       rec.onerror = (e: any) => {
@@ -232,10 +240,18 @@ function EmptyState({ onSuggest }: { onSuggest: (s: string) => void }) {
 
 function MessageBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === "user";
+  
+  let displayContent = message.content;
+  if (!isUser && displayContent) {
+    // Hide hallucinated raw JSON tool calls from the LLM display.
+    // This regex hides any line containing `{"name":` to prevent it from cluttering the UI.
+    displayContent = displayContent.replace(/\{"name":.*/g, "").trim();
+  }
+
   return (
     <div style={{ display: "flex", justifyContent: isUser ? "flex-end" : "flex-start" }}>
       <div style={{ maxWidth: "86%", display: "flex", flexDirection: "column", gap: 4 }}>
-        {(message.content || isUser) && (
+        {(displayContent || isUser) && (
           <div style={{
             padding: "10px 14px",
             borderRadius: isUser ? "14px 14px 4px 14px" : "4px 14px 14px 14px",
@@ -246,7 +262,7 @@ function MessageBubble({ message }: { message: ChatMessage }) {
             border: isUser ? "none" : "1px solid #f3f4f6",
             whiteSpace: "pre-wrap",
           }}>
-            {message.content || <span style={{ color: "#9ca3af" }}>…</span>}
+            {displayContent || <span style={{ color: "#9ca3af" }}>…</span>}
           </div>
         )}
         {message.components.map((c) => (

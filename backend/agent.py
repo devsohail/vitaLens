@@ -73,6 +73,7 @@ BEHAVIOR RULES:
    - `render_pie_chart` (for proportional breakdowns)
    - `render_badge` (for inline status labels)
 4. NO HTML OR IFRAMES: Under no circumstances should you generate HTML tags, code blocks, iframes (like <iframe>), scripts, or placeholders in your conversational replies. Your conversational replies must be written entirely in standard friendly plain text. Visualization is handled exclusively by executing tools once permission is granted.
+5. USE PROPER TOOL CALLING: DO NOT output raw JSON blocks in your text. You must use the provided function-calling API to invoke tools.
 
 ESTIMATION RULES (never ask, always infer):
 - Calories: running ~60/km, walking ~50/km, gym 60min ~300, cycling ~40/km
@@ -183,6 +184,48 @@ async def node_call_model(state: AgentState) -> dict:
     if full_response is None:
         full_response = AIMessage(content="Couldn't process that. Try describing your sleep, workout, or meals.")
 
+    # --- FALLBACK: Handle cases where the LLM outputs tool calls as raw JSON in text ---
+    if not getattr(full_response, "tool_calls", None) and isinstance(full_response.content, str):
+        extracted_tools = []
+        decoder = json.JSONDecoder()
+        content_str = full_response.content
+        pos = 0
+        while True:
+            match_idx = content_str.find('{', pos)
+            if match_idx == -1:
+                break
+            try:
+                obj, index = decoder.raw_decode(content_str[match_idx:])
+                if isinstance(obj, dict) and "name" in obj and "parameters" in obj:
+                    if obj["name"] in TOOL_TO_COMPONENT:
+                        args = obj["parameters"]
+                        if isinstance(args, str):
+                            try:
+                                args = json.loads(args)
+                            except Exception:
+                                args = {}
+                        if isinstance(args, dict):
+                            # Un-stringify nested JSON strings inside args
+                            for k, v in args.items():
+                                if isinstance(v, str):
+                                    try:
+                                        parsed_v = json.loads(v)
+                                        args[k] = parsed_v
+                                    except Exception:
+                                        pass
+                        
+                        extracted_tools.append({
+                            "name": obj["name"],
+                            "args": args,
+                            "id": str(uuid.uuid4())
+                        })
+                pos = match_idx + index
+            except ValueError:
+                pos = match_idx + 1
+                
+        if extracted_tools:
+            full_response.tool_calls = extracted_tools
+
     return {
         "messages": [full_response],
         "sse_events": state.get("sse_events", []) + events,
@@ -196,7 +239,7 @@ async def node_call_tools(state: AgentState) -> dict:
     tool_messages: list[ToolMessage] = []
 
     for tool_call in last_message.tool_calls:
-        call_id = tool_call.get("id") or sse.make_call_id()
+        call_id = tool_call.get("id") or str(uuid.uuid4())
         component_name = TOOL_TO_COMPONENT.get(tool_call["name"], tool_call["name"])
 
         events.append(sse.tool_call_start(component_name, call_id))
